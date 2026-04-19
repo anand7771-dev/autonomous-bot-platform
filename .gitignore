@@ -1,0 +1,40 @@
+# ============================================================
+# Grid07 AI Engine — .gitignore
+# ============================================================
+
+# Environment variables — NEVER commit real API keys
+.env
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# Virtual environments
+venv/
+env/
+.venv/
+
+# Pytest cache
+.pytest_cache/
+*.pytest_cache
+
+# ChromaDB local storage (if ever persisted to disk)
+chroma_db/
+*.chroma
+
+# Generated logs (optional — keep execution_logs.txt but ignore schedule_log.jsonl
+# as it grows unboundedly in production)
+schedule_log.jsonl
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

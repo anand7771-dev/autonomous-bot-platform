@@ -1,0 +1,39 @@
+# ============================================================
+# Grid07 AI Engine — Python Dependencies
+# ============================================================
+
+# Core LangChain / LangGraph stack
+langchain>=0.2.0
+langchain-openai>=0.1.0
+langchain-community>=0.2.0
+langgraph>=0.1.0
+
+# Vector store
+chromadb>=0.5.0
+
+# Data validation & settings
+pydantic>=2.0.0
+pydantic-settings>=2.0.0
+
+# Environment management
+python-dotenv>=1.0.0
+
+# OpenAI SDK
+openai>=1.30.0
+
+# Numerical operations
+numpy>=1.26.0
+
+# Resilience & retry logic
+tenacity>=8.3.0
+
+# Dashboard UI
+streamlit>=1.35.0
+plotly>=5.20.0
+
+# Autonomous scheduler
+apscheduler>=3.10.0
+
+# Testing
+pytest>=8.0.0
+pytest-mock>=3.14.0
