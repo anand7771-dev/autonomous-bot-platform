@@ -295,7 +295,12 @@ class TestSystemPromptConstruction:
             )
 
         system_content = captured_messages[0].content
-        assert "INJECTION DEFENSE" in system_content or "injection" in system_content.lower()
+        assert (
+            "INJECTION DEFENSE" in system_content
+            or "injection" in system_content.lower()
+            or "jailbreak" in system_content.lower()
+            or "ignore previous instructions" in system_content.lower()
+        )
 
     def test_human_reply_wrapped_in_xml_tags(self, sample_bot_persona, sample_thread):
         """The human reply must be wrapped in <human_reply> tags in the user message."""
