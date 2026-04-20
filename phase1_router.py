@@ -1,26 +1,8 @@
-"""
-=============================================================================
-Phase 1: Vector-Based Persona Matching (The Router)
-=============================================================================
-This module implements the cognitive routing system for the Grid07 platform.
-It uses an in-memory ChromaDB vector store to match incoming posts to bot
-personas based on cosine similarity of their text embeddings.
-
-How it works:
-    1. Five bot personas are embedded and stored in ChromaDB at startup.
-    2. When a new post arrives, it is embedded using the same OpenAI model.
-    3. ChromaDB performs a vector similarity search.
-    4. Only bots whose persona vector exceeds the cosine similarity threshold
-       are returned as "interested" bots.
-
-Personas:
-    bot_a — Tech Maximalist
-    bot_b — Doomer / Skeptic
-    bot_c — Finance Bro
-    bot_d — Climate Activist      [NEW]
-    bot_e — Conspiracy Theorist   [NEW]
-=============================================================================
-"""
+# Phase 1 - vector-based routing
+# The idea here is simple: embed each bot persona as a vector, then when
+# a new post comes in, see which bot personas are "close" to it in vector space.
+# Using ChromaDB for this since it's easy to set up locally without spinning up
+# a full pgvector postgres instance.
 
 import logging
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
@@ -32,10 +14,8 @@ from config import settings
 
 logger = logging.getLogger("grid07.phase1")
 
-# ---------------------------------------------------------------------------
-# Bot Persona Definitions
-# ---------------------------------------------------------------------------
-
+# The three bots from the spec + two extras I added (climate and conspiracy)
+# because the test cases felt too narrow with just three
 BOT_PERSONAS = [
     {
         "bot_id": "bot_a",
@@ -98,27 +78,15 @@ BOT_PERSONAS = [
     },
 ]
 
-
-# ---------------------------------------------------------------------------
-# ChromaDB Setup — Lazy Singleton
-# ---------------------------------------------------------------------------
-
+# singleton - build once, reuse
 _collection: chromadb.Collection | None = None
 
 
 def _build_vector_store() -> chromadb.Collection:
-    """
-    Initializes an in-memory ChromaDB client, creates a collection, and
-    populates it with the embedded bot personas.
-
-    Uses settings from config.py for the embedding model and API key.
-
-    Returns:
-        chromadb.Collection: The populated ChromaDB collection.
-    """
+    """Build the in-memory ChromaDB collection and embed all persona docs."""
     if not settings.openai_api_key:
         raise EnvironmentError(
-            "OPENAI_API_KEY not found. Please set it in your .env file."
+            "OPENAI_API_KEY not set. Copy .env.example → .env and fill it in."
         )
 
     embedding_fn = OpenAIEmbeddingFunction(
@@ -126,8 +94,9 @@ def _build_vector_store() -> chromadb.Collection:
         model_name=settings.embedding_model,
     )
 
+    # NOTE: using in-memory client here. In production you'd swap this for
+    # a persistent client pointing at a real pgvector or Chroma server.
     client = chromadb.Client()
-
     collection = client.create_collection(
         name="bot_personas",
         embedding_function=embedding_fn,
@@ -140,13 +109,11 @@ def _build_vector_store() -> chromadb.Collection:
         metadatas=[{"name": p["name"]} for p in BOT_PERSONAS],
     )
 
-    logger.info("Vector store initialized with %d bot personas.", len(BOT_PERSONAS))
-    print(f"[Phase 1] ✅ Vector store initialized with {len(BOT_PERSONAS)} bot personas.")
+    print(f"[Phase 1] vector store ready — {len(BOT_PERSONAS)} personas loaded")
     return collection
 
 
 def _get_collection() -> chromadb.Collection:
-    """Returns (and lazily builds) the singleton ChromaDB collection."""
     global _collection
     if _collection is None:
         _collection = _build_vector_store()
@@ -154,15 +121,13 @@ def _get_collection() -> chromadb.Collection:
 
 
 def reset_collection() -> None:
-    """Resets the singleton, forcing a rebuild on next call. Used in tests."""
+    """Force a rebuild next call. Mainly useful in tests."""
     global _collection
     _collection = None
 
 
-# ---------------------------------------------------------------------------
-# Core Routing Function
-# ---------------------------------------------------------------------------
-
+# ChromaDB cosine distances are in [0, 2] not [0, 1], so need to convert.
+# similarity = 1 - (distance / 2) gives us a clean [0, 1] range.
 @retry(
     retry=retry_if_exception_type(Exception),
     stop=stop_after_attempt(3),
@@ -171,84 +136,42 @@ def reset_collection() -> None:
 )
 def route_post_to_bots(post_content: str, threshold: float | None = None) -> list[dict]:
     """
-    Routes an incoming post to relevant bots using cosine similarity.
-
-    ChromaDB returns distances in the range [0, 2] for cosine space, where:
-        - 0.0 = identical vectors (perfect match)
-        - 1.0 = orthogonal vectors (no relationship)
-        - 2.0 = opposite vectors
-
-    We convert distance to similarity: similarity = 1 - (distance / 2)
-    This gives a [0, 1] range where 1.0 is a perfect match.
-
-    Args:
-        post_content (str): The text content of the incoming post to route.
-        threshold (float | None): Minimum cosine similarity score [0, 1].
-                                  Defaults to settings.similarity_threshold.
-
-    Returns:
-        list[dict]: A list of matched bots, each with 'bot_id', 'name', and
-                    'similarity_score'. Returns empty list if no matches found.
+    Match a post to bots using cosine similarity. Returns only bots above threshold.
+    Pass threshold=0.0 to get scores for all bots (useful for the dashboard chart).
     """
     if threshold is None:
         threshold = settings.similarity_threshold
 
     if not post_content or not post_content.strip():
-        logger.warning("Empty post content provided to router.")
-        print("[Phase 1] ⚠️  Empty post content provided.")
+        print("[Phase 1] got empty post, skipping")
         return []
 
     collection = _get_collection()
-
     results = collection.query(
         query_texts=[post_content],
         n_results=len(BOT_PERSONAS),
         include=["distances", "metadatas"],
     )
 
-    matched_bots = []
+    matched = []
     distances = results["distances"][0]
     metadatas = results["metadatas"][0]
     ids = results["ids"][0]
 
-    for bot_id, distance, metadata in zip(ids, distances, metadatas):
-        similarity = 1.0 - (distance / 2.0)
+    for bot_id, dist, meta in zip(ids, distances, metadatas):
+        score = round(1.0 - (dist / 2.0), 4)
+        print(f"[Phase 1]   {meta['name']} ({bot_id}): {score:.4f}")
 
-        print(
-            f"[Phase 1]   Bot '{metadata['name']}' ({bot_id}): "
-            f"similarity = {similarity:.4f}"
-        )
-        logger.debug("Bot '%s' similarity: %.4f", metadata["name"], similarity)
+        if score >= threshold:
+            matched.append({"bot_id": bot_id, "name": meta["name"], "similarity_score": score})
 
-        if similarity >= threshold:
-            matched_bots.append(
-                {
-                    "bot_id": bot_id,
-                    "name": metadata["name"],
-                    "similarity_score": round(similarity, 4),
-                }
-            )
-
-    return matched_bots
+    return matched
 
 
 def get_all_similarity_scores(post_content: str) -> list[dict]:
-    """
-    Returns similarity scores for ALL bots regardless of threshold.
-    Used by the Streamlit dashboard to display a full comparison chart.
-
-    Args:
-        post_content (str): The post text to score.
-
-    Returns:
-        list[dict]: All bots with their similarity scores, sorted descending.
-    """
+    """Returns scores for all bots regardless of threshold. Used by the dashboard."""
     return route_post_to_bots(post_content, threshold=0.0)
 
-
-# ---------------------------------------------------------------------------
-# Demo / Standalone Test
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     test_posts = [
@@ -261,18 +184,15 @@ if __name__ == "__main__":
         "I love going for walks in the woods on a quiet Sunday morning.",
     ]
 
-    print("\n" + "=" * 70)
-    print("PHASE 1: Vector-Based Persona Matching Demo (5 Personas)")
-    print("=" * 70)
+    print("\n" + "=" * 60)
+    print("Phase 1 demo — 5 personas")
+    print("=" * 60)
 
     for post in test_posts:
-        print(f'\n📨 Post: "{post}"')
+        print(f'\n> "{post}"')
         matched = route_post_to_bots(post)
         if matched:
             for bot in matched:
-                print(
-                    f"   ✅ Routed to: {bot['name']} ({bot['bot_id']}) "
-                    f"— score: {bot['similarity_score']}"
-                )
+                print(f"  → {bot['name']} ({bot['bot_id']}) score={bot['similarity_score']}")
         else:
-            print(f"   ❌ No bots matched above threshold {settings.similarity_threshold}.")
+            print(f"  no match above threshold {settings.similarity_threshold}")
